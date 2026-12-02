@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Census and Excise
+## Notes: Passive, organic realm demographics observatory for WoW: Forever. Quietly records players you actually cross paths with (zero /who spam, zero CLEU) and renders live Class, Race, Level Bell-Curve, Guild Charter, Zone Population, and Familiar Faces charts.
+## Author: Vaehl & Vane (Gemini)
+## Version: 0.1.0
+## SavedVariables: CensusAndExciseDB
+## X-Curse-Project-ID: 1847659
+
+Core.lua
+UI.lua
