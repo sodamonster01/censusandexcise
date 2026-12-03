@@ -1,7 +1,7 @@
 local ADDON_NAME, CE = ...
 
 CE.ADDON_NAME = ADDON_NAME
-CE.VERSION = "0.1.0"
+CE.VERSION = "0.2.0"
 CE.Core = {}
 local Core = CE.Core
 
@@ -294,6 +294,132 @@ function Core.InspectUnit(unit)
         if changed then
             scheduleNotify()
         end
+    end
+end
+
+-- Passive Battleground scoreboard capture (captures Horde/Alliance players (teammates and opponents) in live BGs)
+local CLASS_BY_LABEL = {}
+for cf, cm in pairs(CE.CLASS_META) do
+    CLASS_BY_LABEL[cm.label:lower()] = cf
+end
+
+function Core.RecordBattlegroundRoster()
+    if not CE.db or type(CE.db.citizens) ~= "table" then return end
+    if IsInInstance then
+        local okI, inInst, instType = pcall(IsInInstance)
+        if not okI or not inInst or instType ~= "pvp" then return end
+    else
+        return
+    end
+    local n = Core.SafeCall(GetNumBattlefieldScores) or 0
+    if n <= 0 then return end
+
+    local myFull = Core.SafeCall(GetUnitName, "player", true) or Core.SafeCall(UnitName, "player") or ""
+    myFull = myFull:gsub("%s*%-%s*[^%s]+$", ""):lower()
+    local zone = Core.GetCurrentZone()
+    local now = time()
+    local anyChanged = false
+    local myRealm = Core.SafeCall(GetRealmName)
+    local myRealmNorm = (type(myRealm) == "string") and myRealm:gsub("%s+", ""):lower() or ""
+
+    for i = 1, n do
+        local name, faction, classToken, classLoc, raceName
+        if C_PvP and C_PvP.GetScoreInfo then
+            local ok, info = pcall(C_PvP.GetScoreInfo, i)
+            if ok and type(info) == "table" then
+                name = not Core.IsSecret(info.name) and info.name or nil
+                faction = not Core.IsSecret(info.faction) and info.faction or nil
+                classToken = not Core.IsSecret(info.classToken) and info.classToken or nil
+                classLoc = not Core.IsSecret(info.className) and info.className or nil
+                raceName = not Core.IsSecret(info.raceName) and info.raceName or nil
+            end
+        end
+        if (not name) and GetBattlefieldScore then
+            local ok, bName, _, _, _, _, bFaction, bRace, bClass, bToken = pcall(GetBattlefieldScore, i)
+            if ok then
+                name = not Core.IsSecret(bName) and bName or nil
+                faction = not Core.IsSecret(bFaction) and bFaction or nil
+                raceName = not Core.IsSecret(bRace) and bRace or nil
+                classLoc = not Core.IsSecret(bClass) and bClass or nil
+                classToken = not Core.IsSecret(bToken) and bToken or nil
+            end
+        end
+
+        if type(name) == "string" and name ~= "" then
+            local cleanName = name:gsub("%s*%-%s*[^%s]+$", "")
+            local key = cleanName:lower()
+            local displayName = cleanName
+            -- Cross-realm: key by full "Name-Realm" so a foreign player can't overwrite a local citizen of the same name
+            local sfxRealm = name:match("^[^%-]+%-%s*(.-)%s*$")
+            if type(sfxRealm) == "string" and sfxRealm ~= "" and myRealmNorm ~= ""
+                and sfxRealm:gsub("%s+", ""):lower() ~= myRealmNorm then
+                displayName = cleanName .. "-" .. sfxRealm
+                key = displayName:lower()
+            end
+            if cleanName ~= "" and cleanName ~= "Unknown" and key ~= myFull then
+                local cf = (type(classToken) == "string" and CE.CLASS_META[classToken:upper()]) and classToken:upper()
+                    or (type(classLoc) == "string" and CLASS_BY_LABEL[classLoc:lower()])
+                    or nil
+                if cf then
+                    local fac = (faction == 0) and "Horde" or ((faction == 1) and "Alliance" or nil)
+                    local raceFile = raceName and Core.NormRaceFile(raceName, raceName) or "Other"
+                    if not fac then
+                        local rm = CE.RACE_META[raceFile]
+                        fac = (rm and rm.fac) or "Neutral"
+                    end
+                    local rec = CE.db.citizens[key]
+                    if not rec then
+                        CE.db.citizens[key] = {
+                            name = displayName,
+                            classFile = cf,
+                            classLoc = classLoc or CE.CLASS_META[cf].label,
+                            raceFile = raceFile,
+                            raceLoc = (raceFile ~= "Other" and Core.GetRaceLabel(raceFile, raceName)) or (raceName or "Unknown"),
+                            faction = fac,
+                            sex = nil,
+                            guild = "",
+                            level = 0,
+                            firstLevel = 0,
+                            firstZone = zone,
+                            lastZone = zone,
+                            zones = { [zone] = 1 },
+                            firstSeen = now,
+                            lastSeen = now,
+                            seenCount = 1,
+                        }
+                        CE.db.meta.totalEncounters = (CE.db.meta.totalEncounters or 0) + 1
+                        CE.sessionNew = (CE.sessionNew or 0) + 1
+                        anyChanged = true
+                    else
+                        rec.name = displayName
+                        if rec.classFile ~= cf then rec.classFile = cf; anyChanged = true end
+                        if raceFile ~= "Other" and (rec.raceFile == "Other" or not rec.raceFile) then
+                            rec.raceFile = raceFile
+                            rec.raceLoc = Core.GetRaceLabel(raceFile, raceName)
+                            anyChanged = true
+                        end
+                        if fac == "Alliance" or fac == "Horde" then rec.faction = fac end
+                        local zoneChanged = (rec.lastZone ~= zone)
+                        local cooledDown = (now - (rec.lastSeen or 0)) >= SEEN_COOLDOWN_SEC
+                        if zoneChanged or cooledDown then
+                            rec.seenCount = (rec.seenCount or 1) + 1
+                            rec.lastZone = zone
+                            if type(rec.zones) ~= "table" then rec.zones = {} end
+                            rec.zones[zone] = (rec.zones[zone] or 0) + 1
+                            CE.db.meta.totalEncounters = (CE.db.meta.totalEncounters or 0) + 1
+                            CE.sessionUpdated = (CE.sessionUpdated or 0) + 1
+                            anyChanged = true
+                        end
+                        rec.lastSeen = now
+                    end
+                end
+            end
+        end
+    end
+
+    if anyChanged then
+        pruneOldestIfNeeded()
+        scheduleNotify()
     end
 end
 
@@ -676,6 +802,7 @@ reg("UPDATE_MOUSEOVER_UNIT")
 reg("PLAYER_TARGET_CHANGED")
 reg("UNIT_TARGET")
 reg("GROUP_ROSTER_UPDATE")
+reg("UPDATE_BATTLEFIELD_SCORE")
 
 local function sweepVisiblePlayers()
     if C_NamePlate and C_NamePlate.GetNamePlates then
@@ -698,6 +825,44 @@ local function sweepVisiblePlayers()
     end
 end
 
+-- Battleground scoreboard re-request: one throttled ticker max, alive only while inside a "pvp" instance
+local BG_SCORE_REQUEST_SEC = 45
+local bgScoreTicker = nil
+
+local function isInPvPInstance()
+    if not IsInInstance then return false end
+    local okI, inInst, instType = pcall(IsInInstance)
+    return okI and inInst and instType == "pvp" or false
+end
+
+local function stopBGScoreTicker()
+    if bgScoreTicker then
+        pcall(bgScoreTicker.Cancel, bgScoreTicker)
+        bgScoreTicker = nil
+    end
+end
+
+local function requestBGScores()
+    if RequestBattlefieldScoreData then pcall(RequestBattlefieldScoreData) end
+end
+
+local function updateBGScoreTicker()
+    if not isInPvPInstance() then
+        stopBGScoreTicker()
+        return
+    end
+    requestBGScores()
+    if not bgScoreTicker and C_Timer and C_Timer.NewTicker then
+        bgScoreTicker = C_Timer.NewTicker(BG_SCORE_REQUEST_SEC, function()
+            if isInPvPInstance() then
+                requestBGScores()
+            else
+                stopBGScoreTicker()
+            end
+        end)
+    end
+end
+
 evFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         Core.InitDB()
@@ -711,6 +876,10 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         sweepVisiblePlayers()
+        updateBGScoreTicker() -- pcall(RequestBattlefieldScoreData) now + 45s re-requests while in a BG; stops on exit
+        Core.RecordBattlegroundRoster()
+    elseif event == "UPDATE_BATTLEFIELD_SCORE" then
+        Core.RecordBattlegroundRoster()
     elseif event == "NAME_PLATE_UNIT_ADDED" and arg1 then
         Core.InspectUnit(arg1)
     elseif event == "UPDATE_MOUSEOVER_UNIT" then

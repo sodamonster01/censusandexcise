@@ -372,14 +372,14 @@ local function makeHorizBarRow(parent, width, height, onEnterFn)
 
     local lbl = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     lbl:SetPoint("LEFT", 0, 0)
-    lbl:SetWidth(94)
+    lbl:SetWidth(118)
     lbl:SetJustifyH("LEFT")
     lbl:SetWordWrap(false)
     lbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
     r._lbl = lbl
 
     local track = CreateFrame("Frame", nil, r, "BackdropTemplate")
-    track:SetPoint("LEFT", 98, 0)
+    track:SetPoint("LEFT", 122, 0)
     track:SetPoint("RIGHT", -78, 0)
     track:SetHeight(height - 6)
     styleBox(track, COLORS.bg, COLORS.border)

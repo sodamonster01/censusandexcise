@@ -17,6 +17,7 @@ Unlike old-school census addons that hammer `/who`, **Census and Excise** quietl
 - **Zone Demographics (`ZONES` tab):** Unique citizens per zone with Alliance vs. Horde proportion bars, average level, top class, and largest local guild.
 - **Unit Tooltip Footnotes (Optional `TIPS: ON`):** Out-of-combat safe 1-line note showing how many times you've met a player and whether they've leveled up since you first crossed paths.
 - **Circular Minimap Button (`CEN`):** Sits cleanly on the minimap ring alongside **Azeroth Meteorology (`AM`)**, **Vigilance (`VIG`)**, and **Chronometry (`CHR`)**.
+- **Passive Battleground Clipboard (`UPDATE_BATTLEFIELD_SCORE`):** Automatically catalogs Horde and Alliance opponents encountered inside live Battlegrounds (faction, class, custom Forever races) without polluting level bell curves.
 
 ## Slash Commands
 - `/census` (or `/excise`, `/ce`) — Toggle the Imperial Field Registry
@@ -24,5 +25,7 @@ Unlike old-school census addons that hammer `/who`, **Census and Excise** quietl
 - `/census stats` — Print a quick demographic summary in chat
 - `/census tips | minimap | reset` — Toggle unit tooltip notes, minimap icon, or reset positions
 
-## Authors
-**Vaehl & Vane (Gemini)**
+## Credits & Authors
+**Authors:** **Vaehl & Vane (Gemini)**
+
+Part of the zero-library Forever suite alongside [Azeroth Meteorology](https://github.com/sodamonster01/BetaSoul), [Vigilance](https://github.com/sodamonster01/Vigilance), and [Chronometry](https://github.com/sodamonster01/Chronometry).
