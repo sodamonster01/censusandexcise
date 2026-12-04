@@ -9,6 +9,7 @@ Unlike old-school census addons that hammer `/who`, **Census and Excise** quietl
 **Links:** [CurseForge](https://www.curseforge.com/wow/addons/census-and-excise) · [GitHub](https://github.com/sodamonster01/censusandexcise) · [Patreon](https://www.patreon.com/Vaehl)
 
 ## Features
+- **Modular Breaker Panel (Top-Right Gear Icon / `/census breakers`):** Fully modular — toggle any of 6 modules ON (green) or OFF (grey) immediately (Minimap Icon, Unit Tooltip Footnotes, Passive World Scanning, Battleground Clipboard, Level Growth Tracking, Guild Charter Tracking) with hover descriptions plus **`ALL ON`** and **`MINIMAL`** presets.
 - **Visual Demographics (`DEMOGRAPHICS` tab):**
   - **Class Distribution** horizontal bar chart in official class colors (hover for average level & top race).
   - **Race Distribution** horizontal bar chart supporting custom Forever races (hover for average level & gender split).

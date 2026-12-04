@@ -85,6 +85,37 @@ local function hideTooltip()
     GameTooltip:Hide()
 end
 
+-- Header buttons with an optional icon + hover tooltip (gear, ALL ON, MINIMAL). Static handlers.
+local GEAR_IDLE  = { 0.86, 0.79, 0.58, 1 } -- imperial gold/silver
+local GEAR_HOVER = { 1.00, 0.84, 0.28, 1 } -- bright gold
+
+local function onTipBtnEnter(self)
+    onBtnEnter(self)
+    if self._icon then self._icon:SetVertexColor(GEAR_HOVER[1], GEAR_HOVER[2], GEAR_HOVER[3], GEAR_HOVER[4]) end
+    if self._tipTitle then
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        GameTooltip:AddLine(self._tipTitle, COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+        if self._tipBody then
+            GameTooltip:AddLine(self._tipBody, 0.85, 0.90, 0.95, true)
+        end
+        GameTooltip:Show()
+    end
+end
+
+local function onTipBtnLeave(self)
+    onBtnLeave(self)
+    if self._icon then self._icon:SetVertexColor(GEAR_IDLE[1], GEAR_IDLE[2], GEAR_IDLE[3], GEAR_IDLE[4]) end
+    GameTooltip:Hide()
+end
+
+local function onGearClick()
+    if UI.ToggleBreakers then UI.ToggleBreakers() end
+end
+
+local function onTipsBtnClick()
+    if CE.settings then Core.ToggleBreaker("showTooltips") end -- persists + syncs Breaker Panel row
+end
+
 -- =========================================================================
 -- 1. CIRCULAR MINIMAP RING BUTTON ("CEN" UNDERNEATH AM, VIG & CHR)
 -- =========================================================================
@@ -443,13 +474,23 @@ local function buildMainFrame()
     local closeBtn = makeButton(hdr, "×", 22, 20, function() f:Hide() end)
     closeBtn:SetPoint("RIGHT", -6, 0)
 
-    local tipsBtn = makeButton(hdr, "TIPS: ON", 64, 20, function()
-        if CE.settings then
-            CE.settings.showTooltips = not CE.settings.showTooltips
-            UI.Refresh()
-        end
-    end)
-    tipsBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
+    -- Breaker Panel gear (sits between close and TIPS, zero overlap)
+    local gearBtn = makeButton(hdr, "", 22, 20, onGearClick)
+    gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    local gearIcon = gearBtn:CreateTexture(nil, "ARTWORK")
+    gearIcon:SetSize(14, 14)
+    gearIcon:SetPoint("CENTER", 0, 0)
+    gearIcon:SetTexture("Interface\\Buttons\\UI-OptionsButton")
+    gearIcon:SetVertexColor(GEAR_IDLE[1], GEAR_IDLE[2], GEAR_IDLE[3], GEAR_IDLE[4])
+    gearBtn._icon = gearIcon
+    gearBtn._tipTitle = "Breaker Panel"
+    gearBtn._tipBody = "Flip any Census and Excise module ON or OFF."
+    gearBtn:SetScript("OnEnter", onTipBtnEnter)
+    gearBtn:SetScript("OnLeave", onTipBtnLeave)
+    f._gearBtn = gearBtn
+
+    local tipsBtn = makeButton(hdr, "TIPS: ON", 64, 20, onTipsBtnClick)
+    tipsBtn:SetPoint("RIGHT", gearBtn, "LEFT", -6, 0)
     f._tipsBtn = tipsBtn
 
     -- Top Nav Tabs + Faction Filter
@@ -1134,13 +1175,302 @@ function UI.OpenTab(tabId)
 end
 
 -- =========================================================================
+-- 5. BREAKER PANEL (Modular ON/OFF switch for every module, 440x390)
+-- =========================================================================
+local SW_ON_TRACK   = { 0.10, 0.56, 0.34, 0.95 }
+local SW_ON_BORDER  = { 0.20, 0.85, 0.52, 1.00 }
+local SW_OFF_TRACK  = { 0.16, 0.18, 0.22, 0.95 }
+local SW_OFF_BORDER = { 0.35, 0.38, 0.44, 0.90 }
+local SW_ON_THUMB   = { 0.93, 1.00, 0.95, 1.00 }
+local SW_OFF_THUMB  = { 0.48, 0.52, 0.58, 1.00 }
+local BP_HEADER_BG  = { 0.070, 0.082, 0.165, 0.98 } -- imperial indigo
+local BP_ROW_W, BP_ROW_H, BP_ROW_GAP = 398, 32, 4
+
+local breakerPanel = nil
+
+local function applySwitchVisual(sw, on)
+    sw._txt:ClearAllPoints()
+    sw._thumb:ClearAllPoints()
+    if on then
+        styleBox(sw, SW_ON_TRACK, SW_ON_BORDER)
+        sw._txt:SetPoint("LEFT", 7, 0)
+        sw._txt:SetText("ON")
+        sw._txt:SetTextColor(1, 1, 1, 1)
+        sw._thumb:SetPoint("RIGHT", -3, 0)
+        sw._thumb:SetVertexColor(SW_ON_THUMB[1], SW_ON_THUMB[2], SW_ON_THUMB[3], SW_ON_THUMB[4])
+    else
+        styleBox(sw, SW_OFF_TRACK, SW_OFF_BORDER)
+        sw._txt:SetPoint("RIGHT", -7, 0)
+        sw._txt:SetText("OFF")
+        sw._txt:SetTextColor(0.62, 0.66, 0.72, 1)
+        sw._thumb:SetPoint("LEFT", 3, 0)
+        sw._thumb:SetVertexColor(SW_OFF_THUMB[1], SW_OFF_THUMB[2], SW_OFF_THUMB[3], SW_OFF_THUMB[4])
+    end
+end
+
+local function showBreakerTooltip(row)
+    local b = row and row._def
+    if not b then return end
+    local on = Core.IsBreakerOn(b.key)
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:AddDoubleLine(b.name, on and "[ON]" or "[OFF]",
+        COLORS.gold[1], COLORS.gold[2], COLORS.gold[3],
+        on and SW_ON_BORDER[1] or 0.62, on and SW_ON_BORDER[2] or 0.66, on and SW_ON_BORDER[3] or 0.72)
+    GameTooltip:AddLine(b.desc, 0.85, 0.90, 0.95, true)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("When OFF: " .. b.off, 0.62, 0.68, 0.76, true)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine("Slash command:", b.cmd .. " [on/off]",
+        COLORS.muted[1], COLORS.muted[2], COLORS.muted[3],
+        COLORS.indigo[1], COLORS.indigo[2], COLORS.indigo[3])
+    GameTooltip:AddLine("Click anywhere on this row to flip it.", COLORS.muted[1], COLORS.muted[2], COLORS.muted[3])
+    GameTooltip:Show()
+end
+
+-- Shared by the row AND its switch (switch carries ._row); hoisted, zero per-refresh closures
+local function onBreakerRowEnter(self)
+    local row = self._row or self
+    row:SetBackdropBorderColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], 0.95)
+    showBreakerTooltip(row)
+end
+
+local function onBreakerRowLeave(self)
+    local row = self._row or self
+    row:SetBackdropBorderColor(COLORS.border[1], COLORS.border[2], COLORS.border[3], COLORS.border[4])
+    GameTooltip:Hide()
+end
+
+local function onBreakerRowClick(self)
+    local row = self._row or self
+    local b = row._def
+    if not b then return end
+    local on = Core.ToggleBreaker(b.key) -- persists + enforces in-game + fires BREAKERS_CHANGED (live visuals)
+    if PlaySound and SOUNDKIT then
+        pcall(PlaySound, on and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+    end
+    if GameTooltip:IsOwned(row) then showBreakerTooltip(row) end
+end
+
+local function onBreakerAllOnClick()
+    Core.SetAllBreakers(true)
+end
+
+local function onBreakerMinimalClick()
+    Core.SetBreakers(CE.BREAKER_MINIMAL)
+end
+
+local function onBreakerCloseClick()
+    if breakerPanel then breakerPanel:Hide() end
+end
+
+local function buildBreakerPanel()
+    if breakerPanel then return breakerPanel end
+    local p = CreateFrame("Frame", "CensusAndExciseBreakerPanel", UIParent, "BackdropTemplate")
+    p:SetSize(440, 390)
+    p:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
+    p:SetFrameStrata("DIALOG")
+    p:SetToplevel(true)
+    p:SetClampedToScreen(true)
+    p:EnableMouse(true)
+    p:SetMovable(true)
+    p:RegisterForDrag("LeftButton")
+    p:SetScript("OnDragStart", p.StartMoving)
+    p:SetScript("OnDragStop", p.StopMovingOrSizing)
+    p:SetScript("OnHide", hideTooltip)
+    styleBox(p, COLORS.bg, COLORS.gold)
+    tinsert(UISpecialFrames, "CensusAndExciseBreakerPanel")
+
+    -- Header
+    local hdr = CreateFrame("Frame", nil, p, "BackdropTemplate")
+    hdr:SetHeight(46)
+    hdr:SetPoint("TOPLEFT", 1, -1)
+    hdr:SetPoint("TOPRIGHT", -1, -1)
+    styleBox(hdr, BP_HEADER_BG, COLORS.border)
+
+    local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 12, -10)
+    title:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+    title:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], 1)
+    title:SetText("CENSUS & EXCISE |cff7a8ffa// BREAKER PANEL|r")
+
+    local sub = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sub:SetPoint("TOPLEFT", 12, -29)
+    sub:SetFont(STANDARD_TEXT_FONT, 9, "")
+    sub:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    sub:SetText("Green = ON  ·  Grey = OFF  ·  Hover any row for full description")
+
+    local closeBtn = makeButton(hdr, "×", 22, 20, onBreakerCloseClick)
+    closeBtn:SetPoint("TOPRIGHT", -7, -6)
+
+    local minBtn = makeButton(hdr, "MINIMAL", 62, 20, onBreakerMinimalClick)
+    minBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    minBtn._tipTitle = "MINIMAL"
+    minBtn._tipBody = "Silent passive world cataloging only: turns OFF unit tooltip footnotes and the Battleground Clipboard (no score requests). Keeps world scanning, level growth, guild charters and the minimap icon ON."
+    minBtn:SetScript("OnEnter", onTipBtnEnter)
+    minBtn:SetScript("OnLeave", onTipBtnLeave)
+
+    local allBtn = makeButton(hdr, "ALL ON", 52, 20, onBreakerAllOnClick)
+    allBtn:SetPoint("RIGHT", minBtn, "LEFT", -4, 0)
+    allBtn._tipTitle = "ALL ON"
+    allBtn._tipBody = "Flips every breaker ON and applies it immediately."
+    allBtn:SetScript("OnEnter", onTipBtnEnter)
+    allBtn:SetScript("OnLeave", onTipBtnLeave)
+
+    -- Scrollable body
+    local scroll = CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 10, -56)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 30)
+    if scroll.SetClipsChildren then scroll:SetClipsChildren(true) end
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(BP_ROW_W, 1)
+    scroll:SetScrollChild(content)
+
+    p._rows = {}
+    local y = 0
+    for gi, grp in ipairs(CE.BREAKER_GROUPS) do
+        if gi > 1 then y = y + 8 end
+        local sh = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sh:SetPoint("TOPLEFT", 2, -y - 4)
+        sh:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+        sh:SetTextColor(COLORS.indigo[1], COLORS.indigo[2], COLORS.indigo[3], 1)
+        sh:SetText(grp.label)
+        local line = content:CreateTexture(nil, "ARTWORK")
+        line:SetTexture("Interface\\Buttons\\WHITE8X8")
+        line:SetVertexColor(COLORS.border[1], COLORS.border[2], COLORS.border[3], 1)
+        line:SetHeight(1)
+        line:SetPoint("LEFT", sh, "RIGHT", 8, 0)
+        line:SetWidth(math.max(10, BP_ROW_W - (sh:GetStringWidth() or 120) - 14))
+        y = y + 22
+
+        for _, b in ipairs(CE.BREAKERS) do
+            if b.group == grp.id then
+                local row = CreateFrame("Button", nil, content, "BackdropTemplate")
+                row:SetSize(BP_ROW_W, BP_ROW_H)
+                row:SetPoint("TOPLEFT", 0, -y)
+                styleBox(row, COLORS.panel, COLORS.border)
+                row:RegisterForClicks("LeftButtonUp")
+                row._def = b
+
+                local accent = row:CreateTexture(nil, "ARTWORK")
+                accent:SetTexture("Interface\\Buttons\\WHITE8X8")
+                accent:SetPoint("TOPLEFT", 1, -1)
+                accent:SetPoint("BOTTOMLEFT", 1, 1)
+                accent:SetWidth(3)
+                row._accent = accent
+
+                local name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                name:SetPoint("LEFT", 12, 0)
+                name:SetJustifyH("LEFT")
+                name:SetWordWrap(false)
+                name:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                name:SetText(b.name)
+                row._name = name
+
+                local sw = CreateFrame("Button", nil, row, "BackdropTemplate")
+                sw:SetSize(54, 20)
+                sw:SetPoint("RIGHT", -8, 0)
+                sw:RegisterForClicks("LeftButtonUp")
+                sw._row = row
+                local thumbEdge = sw:CreateTexture(nil, "ARTWORK")
+                thumbEdge:SetTexture("Interface\\Buttons\\WHITE8X8")
+                thumbEdge:SetVertexColor(0.03, 0.04, 0.06, 0.85)
+                thumbEdge:SetSize(16, 16)
+                local thumb = sw:CreateTexture(nil, "OVERLAY")
+                thumb:SetTexture("Interface\\Buttons\\WHITE8X8")
+                thumb:SetSize(14, 14)
+                thumbEdge:SetPoint("CENTER", thumb, "CENTER", 0, 0)
+                sw._thumb = thumb
+                local txt = sw:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                txt:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+                sw._txt = txt
+                sw:SetScript("OnClick", onBreakerRowClick)
+                sw:SetScript("OnEnter", onBreakerRowEnter)
+                sw:SetScript("OnLeave", onBreakerRowLeave)
+                row._sw = sw
+
+                local cmd = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                cmd:SetPoint("RIGHT", sw, "LEFT", -10, 0)
+                cmd:SetJustifyH("RIGHT")
+                cmd:SetFont(STANDARD_TEXT_FONT, 8, "")
+                cmd:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.75)
+                cmd:SetText(b.cmd)
+
+                row:SetScript("OnClick", onBreakerRowClick)
+                row:SetScript("OnEnter", onBreakerRowEnter)
+                row:SetScript("OnLeave", onBreakerRowLeave)
+
+                table.insert(p._rows, row)
+                y = y + BP_ROW_H + BP_ROW_GAP
+            end
+        end
+    end
+    content:SetHeight(math.max(1, y))
+
+    local foot = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    foot:SetPoint("BOTTOMLEFT", 12, 11)
+    foot:SetPoint("BOTTOMRIGHT", -12, 11)
+    foot:SetJustifyH("LEFT")
+    foot:SetWordWrap(false)
+    foot:SetFont(STANDARD_TEXT_FONT, 9, "")
+    foot:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    p._foot = foot
+
+    p:Hide()
+    breakerPanel = p
+    return p
+end
+
+function UI.RefreshBreakers()
+    local p = breakerPanel
+    if not p or not p:IsShown() then return end
+    local nOn = 0
+    for _, row in ipairs(p._rows) do
+        local on = Core.IsBreakerOn(row._def.key)
+        if on then nOn = nOn + 1 end
+        applySwitchVisual(row._sw, on)
+        if on then
+            row._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            row._accent:SetVertexColor(SW_ON_BORDER[1], SW_ON_BORDER[2], SW_ON_BORDER[3], 0.90)
+        else
+            row._name:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            row._accent:SetVertexColor(SW_OFF_BORDER[1], SW_OFF_BORDER[2], SW_OFF_BORDER[3], 0.50)
+        end
+    end
+    p._foot:SetText(string.format("|cff34d399%d|r of %d breakers ON  ·  saved instantly, persists across /reload", nOn, #p._rows))
+end
+
+function UI.OpenBreakers()
+    if not CE.settings then return end
+    local p = buildBreakerPanel()
+    p:Show()
+    p:Raise()
+    UI.RefreshBreakers()
+end
+
+function UI.ToggleBreakers()
+    local p = buildBreakerPanel()
+    if p:IsShown() then
+        p:Hide()
+    else
+        UI.OpenBreakers()
+    end
+end
+
+-- =========================================================================
 -- EVENT SUBSCRIPTIONS
 -- =========================================================================
 CE.Subscribe(function(event)
     if event == "DB_READY" then
         ensureMinimapButton()
+    elseif event == "BREAKERS_CHANGED" then
+        ensureMinimapButton()                 -- Minimap Icon breaker: show/hide CEN now
+        if mainFrame and mainFrame:IsShown() then
+            UI.Refresh()                      -- syncs header TIPS: ON/OFF
+        end
+        UI.RefreshBreakers()
     elseif event == "MINIMAP_TOGGLE" then
         ensureMinimapButton()
+        UI.RefreshBreakers()
     elseif event == "POSITIONS_RESET" then
         ensureMinimapButton()
         if mainFrame then
@@ -1151,5 +1481,6 @@ CE.Subscribe(function(event)
         if mainFrame and mainFrame:IsShown() then
             UI.Refresh()
         end
+        if event == "SETTINGS_CHANGED" then UI.RefreshBreakers() end
     end
 end)

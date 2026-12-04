@@ -1,7 +1,7 @@
 local ADDON_NAME, CE = ...
 
 CE.ADDON_NAME = ADDON_NAME
-CE.VERSION = "0.2.0"
+CE.VERSION = "0.3.0"
 CE.Core = {}
 local Core = CE.Core
 
@@ -67,11 +67,74 @@ CE.LEVEL_BRACKETS = {
 }
 
 -- =========================================================================
+-- BREAKER PANEL REGISTRY (every module toggle; all default ON)
+-- Reuses existing keys showMinimap / showTooltips; adds trackWorld,
+-- trackBattlegrounds, trackGrowth, trackGuilds.
+-- =========================================================================
+CE.BREAKER_GROUPS = {
+    { id = "DISPLAY", label = "INTERFACE & DISPLAY" },
+    { id = "DATA",    label = "DATA COLLECTION" },
+}
+
+CE.BREAKERS = {
+    {
+        key = "showMinimap", group = "DISPLAY", name = "Minimap Icon", cmd = "/census minimap",
+        desc = "Shows the circular gold CEN button on the minimap ring. Left-click opens the registry, right-click opens Citizens, drag to move it.",
+        off = "Hides the CEN minimap button immediately. The dashboard stays reachable with /census.",
+    },
+    {
+        key = "showTooltips", group = "DISPLAY", name = "Unit Tooltip Footnotes", cmd = "/census tips",
+        desc = "Adds a 'Census & Excise: Seen Nx' line to player unit tooltips (encounter count, observed level growth, first zone met). Out of combat only.",
+        off = "No footnote is added to any tooltip. Same switch as the TIPS: ON/OFF header button.",
+    },
+    {
+        key = "trackWorld", group = "DATA", name = "Passive World Scanning", cmd = "/census scan",
+        desc = "Records players you organically cross paths with in the open world: target, target-of-target, mouseover, nameplates and party/raid members (light 4s sweep). Never uses /who or the combat log.",
+        off = "Pauses ALL open-world collection: no new citizens, sightings, zones or level updates from targets, mouseovers, nameplates or your group. Existing records are kept.",
+    },
+    {
+        key = "trackBattlegrounds", group = "DATA", name = "Battleground Clipboard", cmd = "/census bgscan",
+        desc = "Inside battlegrounds, reads the scoreboard to record both teams, and asks the server for fresh scores every 45s (RequestBattlefieldScoreData).",
+        off = "Scoreboard updates are ignored and the 45s score-request ticker is cancelled immediately.",
+    },
+    {
+        key = "trackGrowth", group = "DATA", name = "Level Growth Tracking", cmd = "/census growth",
+        desc = "When a known citizen is seen at a higher level, credits it as growth (first level -> current level) and stamps the level-up time. Feeds the GROWTH sort, green L->L tags and 'grew' tooltip notes.",
+        off = "Levels still refresh for demographics, but new level-ups are NOT credited as growth (the baseline moves with the citizen). Growth recorded earlier is kept.",
+    },
+    {
+        key = "trackGuilds", group = "DATA", name = "Guild Charter Tracking", cmd = "/census guildtrack",
+        desc = "Records each scanned citizen's guild and updates it when they change guilds. Feeds the Guild Charters tab and the guilded % stats.",
+        off = "Guild names are not recorded for new citizens or updated for known ones. Existing charters stay as they are.",
+    },
+}
+
+CE.BREAKER_BY_KEY = {}
+for _, b in ipairs(CE.BREAKERS) do CE.BREAKER_BY_KEY[b.key] = b end
+
+-- MINIMAL preset: silent passive world cataloging only
+CE.BREAKER_MINIMAL = {
+    showMinimap = true,
+    showTooltips = false,
+    trackWorld = true,
+    trackBattlegrounds = false,
+    trackGrowth = true,
+    trackGuilds = true,
+}
+
+-- =========================================================================
 -- SAFE WOW: FOREVER 1.60.1 (12.x ENGINE) HELPERS
 -- =========================================================================
 function Core.IsSecret(v)
     return issecretvalue and issecretvalue(v)
 end
+
+-- nil-safe: anything other than an explicit false counts as ON
+function Core.IsBreakerOn(key)
+    local s = CE.settings
+    return (not s) or (s[key] ~= false)
+end
+local breakerOn = Core.IsBreakerOn
 
 function Core.SafeCall(fn, ...)
     if type(fn) ~= "function" then return nil end
@@ -137,9 +200,11 @@ function Core.InitDB()
 
     if type(db.settings) ~= "table" then db.settings = {} end
     local s = db.settings
-    if s.showMinimap == nil then s.showMinimap = true end
+    -- Breaker defaults (showMinimap, showTooltips, trackWorld, trackBattlegrounds, trackGrowth, trackGuilds): all ON
+    for _, b in ipairs(CE.BREAKERS) do
+        if type(s[b.key]) ~= "boolean" then s[b.key] = true end
+    end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 202 end -- right underneath CHR (173), VIG (144), AM (115)
-    if s.showTooltips == nil then s.showTooltips = true end
     if type(s.windowPos) ~= "table" then s.windowPos = { point = "CENTER", x = 0, y = 20 } end
 
     if type(db.citizens) ~= "table" then db.citizens = {} end
@@ -187,6 +252,8 @@ end
 
 function Core.InspectUnit(unit)
     if not CE.db or not unit or type(unit) ~= "string" then return end
+    -- BREAKER: Passive World Scanning (single choke point for target/mouseover/nameplate/group/tooltip sightings)
+    if not breakerOn("trackWorld") then return end
     if not Core.SafeCall(UnitExists, unit) then return end
     if not Core.SafeCall(UnitIsPlayer, unit) then return end
     if Core.SafeCall(UnitIsUnit, unit, "player") then return end
@@ -219,8 +286,12 @@ function Core.InspectUnit(unit)
     local sex = Core.SafeCall(UnitSex, unit)
     local sexCode = (sex == 2) and "M" or ((sex == 3) and "F" or nil)
 
-    local guildName = Core.SafeCall(GetGuildInfo, unit)
-    if type(guildName) ~= "string" then guildName = nil end
+    -- BREAKER: Guild Charter Tracking (OFF = never read, record or update guild affiliation)
+    local guildName = nil
+    if breakerOn("trackGuilds") then
+        guildName = Core.SafeCall(GetGuildInfo, unit)
+        if type(guildName) ~= "string" then guildName = nil end
+    end
 
     local zone = Core.GetCurrentZone()
     local now = time()
@@ -268,10 +339,17 @@ function Core.InspectUnit(unit)
             changed = true
         end
         if validLvl then
+            local prevL = rec.level or 0
             if (rec.firstLevel or 0) <= 0 then rec.firstLevel = validLvl end
-            if validLvl > (rec.level or 0) then
+            if validLvl > prevL then
+                if breakerOn("trackGrowth") then
+                    rec.lastLevelUp = now
+                elseif prevL > 0 then
+                    -- BREAKER: Level Growth Tracking OFF -> shift the baseline by the same delta so this
+                    -- level-up is not credited as growth (earlier recorded growth is preserved)
+                    rec.firstLevel = math.min(validLvl, (rec.firstLevel or prevL) + (validLvl - prevL))
+                end
                 rec.level = validLvl
-                rec.lastLevelUp = now
                 changed = true
             elseif (rec.level or 0) <= 0 then
                 rec.level = validLvl
@@ -305,6 +383,8 @@ end
 
 function Core.RecordBattlegroundRoster()
     if not CE.db or type(CE.db.citizens) ~= "table" then return end
+    -- BREAKER: Battleground Clipboard
+    if not breakerOn("trackBattlegrounds") then return end
     if IsInInstance then
         local okI, inInst, instType = pcall(IsInInstance)
         if not okI or not inInst or instType ~= "pvp" then return end
@@ -805,6 +885,7 @@ reg("GROUP_ROSTER_UPDATE")
 reg("UPDATE_BATTLEFIELD_SCORE")
 
 local function sweepVisiblePlayers()
+    if not CE.db or not breakerOn("trackWorld") then return end -- BREAKER: Passive World Scanning
     if C_NamePlate and C_NamePlate.GetNamePlates then
         local plates = Core.SafeCall(C_NamePlate.GetNamePlates)
         if type(plates) == "table" then
@@ -846,21 +927,64 @@ local function requestBGScores()
     if RequestBattlefieldScoreData then pcall(RequestBattlefieldScoreData) end
 end
 
+local function onBGScoreTick()
+    if isInPvPInstance() and breakerOn("trackBattlegrounds") then
+        requestBGScores()
+    else
+        stopBGScoreTicker()
+    end
+end
+
 local function updateBGScoreTicker()
-    if not isInPvPInstance() then
+    -- BREAKER: Battleground Clipboard OFF cancels the ticker immediately and skips all requests
+    if not breakerOn("trackBattlegrounds") or not isInPvPInstance() then
         stopBGScoreTicker()
         return
     end
     requestBGScores()
     if not bgScoreTicker and C_Timer and C_Timer.NewTicker then
-        bgScoreTicker = C_Timer.NewTicker(BG_SCORE_REQUEST_SEC, function()
-            if isInPvPInstance() then
-                requestBGScores()
-            else
-                stopBGScoreTicker()
-            end
-        end)
+        bgScoreTicker = C_Timer.NewTicker(BG_SCORE_REQUEST_SEC, onBGScoreTick)
     end
+end
+
+-- =========================================================================
+-- BREAKER ENFORCEMENT (flip -> persist in SavedVariables -> apply in-game now)
+-- =========================================================================
+function Core.ApplyBreakers()
+    if not CE.settings then return end
+    updateBGScoreTicker()                 -- starts/cancels the 45s BG score request ticker
+    if breakerOn("trackWorld") then
+        sweepVisiblePlayers()             -- resume collection right away instead of waiting for the 4s sweep
+    end
+    if breakerOn("trackBattlegrounds") then
+        Core.RecordBattlegroundRoster()   -- catch up on the current scoreboard if inside a BG
+    end
+    CE.Notify("BREAKERS_CHANGED")         -- UI: minimap icon, TIPS header button, Breaker Panel
+end
+
+function Core.SetBreaker(key, on)
+    if not CE.settings or not CE.BREAKER_BY_KEY[key] then return nil end
+    CE.settings[key] = on and true or false
+    Core.ApplyBreakers()
+    return CE.settings[key]
+end
+
+function Core.SetBreakers(map)
+    if not CE.settings or type(map) ~= "table" then return end
+    for _, b in ipairs(CE.BREAKERS) do
+        if map[b.key] ~= nil then CE.settings[b.key] = map[b.key] and true or false end
+    end
+    Core.ApplyBreakers()
+end
+
+function Core.SetAllBreakers(on)
+    local map = {}
+    for _, b in ipairs(CE.BREAKERS) do map[b.key] = on and true or false end
+    Core.SetBreakers(map)
+end
+
+function Core.ToggleBreaker(key)
+    return Core.SetBreaker(key, not breakerOn(key))
 end
 
 evFrame:SetScript("OnEvent", function(_, event, arg1)
@@ -901,11 +1025,31 @@ end)
 SLASH_CENSUSANDEXCISE1 = "/census"
 SLASH_CENSUSANDEXCISE2 = "/excise"
 SLASH_CENSUSANDEXCISE3 = "/ce"
-SlashCmdList["CENSUSANDEXCISE"] = function(msg)
-    local cmd = (msg or ""):match("^%s*(%S*)") or ""
-    cmd = cmd:lower()
+local SLASH_BREAKERS = {
+    tips = "showTooltips", tooltips = "showTooltips",
+    minimap = "showMinimap",
+    scan = "trackWorld",
+    bgscan = "trackBattlegrounds", bg = "trackBattlegrounds",
+    growth = "trackGrowth",
+    guildtrack = "trackGuilds",
+}
 
-    if cmd == "" or cmd == "show" or cmd == "toggle" then
+SlashCmdList["CENSUSANDEXCISE"] = function(msg)
+    local cmd, arg = (msg or ""):match("^%s*(%S*)%s*(%S*)")
+    cmd = (cmd or ""):lower()
+    arg = (arg or ""):lower()
+
+    if SLASH_BREAKERS[cmd] then
+        if not CE.settings then return end
+        local key = SLASH_BREAKERS[cmd]
+        local on
+        if arg == "on" then on = Core.SetBreaker(key, true)
+        elseif arg == "off" then on = Core.SetBreaker(key, false)
+        else on = Core.ToggleBreaker(key) end
+        print("|cffeab308[Census & Excise]|r " .. CE.BREAKER_BY_KEY[key].name .. ": " .. (on and "|cff34d399ON|r" or "|cff94a3b8OFF|r"))
+    elseif cmd == "breakers" or cmd == "settings" or cmd == "options" or cmd == "config" then
+        if CE.UI and CE.UI.OpenBreakers then CE.UI.OpenBreakers() end
+    elseif cmd == "" or cmd == "show" or cmd == "toggle" then
         if CE.UI and CE.UI.Toggle then CE.UI.Toggle() end
     elseif cmd == "demo" or cmd == "charts" then
         if CE.UI and CE.UI.OpenTab then CE.UI.OpenTab("DEMO") end
@@ -921,18 +1065,6 @@ SlashCmdList["CENSUSANDEXCISE"] = function(msg)
         local tr = dm.topRace and (dm.topRace.label .. string.format(" (%.0f%%)", dm.topRace.pct)) or "--"
         print(string.format("|cffeab308[Census & Excise]|r %d citizens recorded (%d Ally · %d Horde) · Avg L%.1f (Med L%.0f) · Top Class: %s · Top Race: %s",
             dm.total, dm.alliance, dm.horde, dm.avgLevel, dm.medianLevel, tc, tr))
-    elseif cmd == "tips" or cmd == "tooltips" then
-        if CE.settings then
-            CE.settings.showTooltips = not CE.settings.showTooltips
-            print("|cffeab308[Census & Excise]|r Unit tooltip footnotes: " .. (CE.settings.showTooltips and "ON" or "OFF"))
-            CE.Notify("SETTINGS_CHANGED")
-        end
-    elseif cmd == "minimap" then
-        if CE.settings then
-            CE.settings.showMinimap = not CE.settings.showMinimap
-            print("|cffeab308[Census & Excise]|r Minimap button: " .. (CE.settings.showMinimap and "SHOWN" or "HIDDEN"))
-            CE.Notify("MINIMAP_TOGGLE")
-        end
     elseif cmd == "reset" then
         if CE.settings then
             CE.settings.windowPos = { point = "CENTER", x = 0, y = 20 }
@@ -945,6 +1077,8 @@ SlashCmdList["CENSUSANDEXCISE"] = function(msg)
         print("  /census — toggle Census & Excise dashboard")
         print("  /census charts | guilds | citizens | zones — jump to a tab")
         print("  /census stats — print quick demographic summary in chat")
-        print("  /census tips | minimap | reset — toggle unit tooltip notes, minimap icon, or reset positions")
+        print("  /census breakers (or settings) — open the Breaker Panel to flip any module ON/OFF")
+        print("  /census tips | minimap | scan | bgscan | growth | guildtrack [on/off] — flip one breaker from chat")
+        print("  /census reset — reset window & minimap positions")
     end
 end
