@@ -364,6 +364,9 @@ local mainFrame = nil
 local activeTab = "DEMO"
 local factionFilter = "ALL" -- "ALL", "Alliance", "Horde"
 local zoneScope = "ALL"     -- "ALL", "HERE"
+local showRecentComparison = false
+local showZoneRecent = false
+local zoneRecentTicker = nil
 local citizenSort = "FAMILIAR" -- "FAMILIAR", "RECENT", "GROWTH", "LEVEL"
 local citizenSearch = ""
 
@@ -453,6 +456,12 @@ local function buildMainFrame()
         local pt, _, _, x, y = self:GetPoint()
         if CE.settings then
             CE.settings.windowPos = { point = pt, x = math.floor(x + 0.5), y = math.floor(y + 0.5) }
+        end
+    end)
+    f:SetScript("OnHide", function()
+        if zoneRecentTicker then
+            zoneRecentTicker:Cancel()
+            zoneRecentTicker = nil
         end
     end)
     styleBox(f, COLORS.bg, COLORS.gold)
@@ -557,11 +566,81 @@ local function buildMainFrame()
     pDemo._btnAllZ = btnAllZ
     pDemo._btnHereZ = btnHereZ
 
+    local recentBtn = makeButton(scopeBar, "L500", 52, 18, function()
+        showRecentComparison = not showRecentComparison
+        if showRecentComparison then showZoneRecent = false end
+        UI.Refresh()
+    end)
+    recentBtn:SetPoint("LEFT", btnHereZ, "RIGHT", 4, 0)
+    pDemo._recentBtn = recentBtn
+
+    local zoneRecentBtn = makeButton(scopeBar, "ZONE 24H", 76, 18, function()
+        showZoneRecent = not showZoneRecent
+        if showZoneRecent then showRecentComparison = false end
+        UI.Refresh()
+    end)
+    zoneRecentBtn:SetPoint("LEFT", recentBtn, "RIGHT", 4, 0)
+    pDemo._zoneRecentBtn = zoneRecentBtn
+
     local scopeLbl = scopeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    scopeLbl:SetPoint("LEFT", zoneRecentBtn, "RIGHT", 8, 0)
     scopeLbl:SetPoint("RIGHT", -8, 0)
+    scopeLbl:SetJustifyH("RIGHT")
+    scopeLbl:SetWordWrap(false)
     scopeLbl:SetFont(STANDARD_TEXT_FONT, 9, "")
     scopeLbl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
     pDemo._scopeLbl = scopeLbl
+
+    local comparison = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    comparison:SetPoint("BOTTOMLEFT", 10, 10)
+    comparison:SetPoint("BOTTOMRIGHT", -10, 10)
+    comparison:SetHeight(126)
+    styleBox(comparison, COLORS.panel, COLORS.border)
+    pDemo._comparison = comparison
+    local function comparisonLine(y, color)
+        local line = comparison:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        line:SetPoint("TOPLEFT", 8, y)
+        line:SetPoint("RIGHT", -8, 0)
+        line:SetJustifyH("LEFT")
+        line:SetWordWrap(false)
+        line:SetFont(STANDARD_TEXT_FONT, 9, "")
+        line:SetTextColor(color[1], color[2], color[3], 1)
+        return line
+    end
+    comparison._title = comparisonLine(-6, COLORS.gold)
+    comparison._title:SetText("L500: GLOBAL MOST RECENT 500 STORED CHARACTERS VS EARLIER")
+    comparison._samples = comparisonLine(-22, COLORS.text)
+    comparison._highlights = {}
+    for i = 1, 3 do
+        comparison._highlights[i] = comparisonLine(-24 - i * 16, COLORS.text)
+    end
+    comparison._notice = comparisonLine(-91, COLORS.muted)
+    comparison._caveat = comparisonLine(-107, COLORS.muted)
+
+    local zoneRecent = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    zoneRecent:SetPoint("BOTTOMLEFT", 10, 10)
+    zoneRecent:SetPoint("BOTTOMRIGHT", -10, 10)
+    zoneRecent:SetHeight(126)
+    styleBox(zoneRecent, COLORS.panel, COLORS.border)
+    pDemo._zoneRecent = zoneRecent
+    local function zoneLine(y, color)
+        local line = zoneRecent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        line:SetPoint("TOPLEFT", 8, y)
+        line:SetPoint("RIGHT", -8, 0)
+        line:SetJustifyH("LEFT")
+        line:SetWordWrap(false)
+        line:SetFont(STANDARD_TEXT_FONT, 9, "")
+        line:SetTextColor(color[1], color[2], color[3], 1)
+        return line
+    end
+    zoneRecent._title = zoneLine(-6, COLORS.gold)
+    zoneRecent._count = zoneLine(-26, COLORS.text)
+    zoneRecent._split = zoneLine(-46, COLORS.text)
+    zoneRecent._missing = zoneLine(-66, COLORS.muted)
+    zoneRecent._caveat = zoneLine(-86, COLORS.muted)
+    zoneRecent._caveat:SetText("Recorded sightings, not players currently present or a representative population.")
+    zoneRecent._scope = zoneLine(-104, COLORS.muted)
+    zoneRecent._scope:SetText("Both factions, ignores chart filters. Zone is yours at capture; group/BG members may be elsewhere.")
 
     -- 4 KPI Cards
     pDemo._kpis = {}
@@ -817,9 +896,50 @@ local function refreshDemoTab(p)
     local zFilter = (zoneScope == "HERE") and curZone or "ALL"
     p._btnAllZ:SetActive(zoneScope == "ALL")
     p._btnHereZ:SetActive(zoneScope == "HERE")
+    p._recentBtn:SetActive(showRecentComparison)
+    p._zoneRecentBtn:SetActive(showZoneRecent)
     p._btnHereZ._label:SetText("THIS ZONE")
 
     local dm = Core.ComputeDemographics(factionFilter, zFilter)
+    if showRecentComparison then
+        local comparison = Core.CompareRecentCitizens(factionFilter, zFilter)
+        local recent, earlier = comparison.recent, comparison.earlier
+        local panel = p._comparison
+        panel._samples:SetText(string.format(
+            "Filtered records: recent %d (%d with known race and class); earlier %d (%d known)%s",
+            recent.total, recent.classified, earlier.total, earlier.classified,
+            earlier.classified > 0 and earlier.classified < 30 and " - small earlier sample" or ""))
+        for i, line in ipairs(panel._highlights) do
+            local h = comparison.highlights[i]
+            if h then
+                line:SetText(string.format("%s: %.1f%% recent vs %.1f%% earlier (%+.1f percentage points)",
+                    h.label, h.recentPct, h.earlierPct, h.points))
+            elseif i == 1 and (recent.classified == 0 or earlier.classified == 0) then
+                line:SetText("Comparison unavailable: both groups need records with known race and class.")
+            else
+                line:SetText("")
+            end
+        end
+        local notice = string.format("%d records excluded globally: missing/invalid timestamp or key.", comparison.unordered)
+        if comparison.cutoffTied then notice = notice .. " Cutoff timestamp tied; stored keys break the tie." end
+        panel._notice:SetText(notice)
+        panel._caveat:SetText("Percentages use known race/class records; sightings are not a representative realm sample.")
+    end
+    if showZoneRecent then
+        local zone = Core.GetKnownCurrentZone()
+        local panel = p._zoneRecent
+        local stats = Core.GetRecentZonePopulation(zone, time())
+        panel._title:SetText("CURRENT ZONE - RECORDED IN THE LAST 24 HOURS: " .. (zone or "UNKNOWN"))
+        if stats then
+            panel._count:SetText(string.format("%d distinct stored characters recorded in this zone (24h).", stats.total))
+            panel._split:SetText(string.format("Alliance: %d    Horde: %d    Unknown faction: %d", stats.alliance, stats.horde, stats.unknown))
+            panel._missing:SetText(string.format("%d records have zone history but no usable zone time; older history may be incomplete.", stats.missingTime))
+        else
+            panel._count:SetText("Current zone or clock unavailable; no 24-hour count is available.")
+            panel._split:SetText("")
+            panel._missing:SetText("Older zone history may be incomplete.")
+        end
+    end
     local scopeText = (zoneScope == "HERE") and ("Zone: " .. curZone) or "Scope: All Observed Zones"
     p._scopeLbl:SetText(string.format("%s  ·  %d total encounters  ·  %d%% guilded",
         scopeText, dm.totalEncounters, dm.total > 0 and math.floor((dm.guilded * 100) / dm.total + 0.5) or 0))
@@ -1131,6 +1251,21 @@ end
 function UI.Refresh()
     if not mainFrame or not mainFrame:IsShown() or not CE.db then return end
     local f = mainFrame
+    local comparisonShown = activeTab == "DEMO" and showRecentComparison
+    local zoneShown = activeTab == "DEMO" and showZoneRecent
+    local expanded = comparisonShown or zoneShown
+    f:SetHeight(expanded and 656 or 520)
+    f._pDemo:ClearAllPoints()
+    f._pDemo:SetPoint("TOPLEFT", 10, -70)
+    f._pDemo:SetPoint("BOTTOMRIGHT", -10, expanded and 146 or 10)
+    f._pDemo._comparison:SetShown(comparisonShown)
+    f._pDemo._zoneRecent:SetShown(zoneShown)
+    if zoneShown and not zoneRecentTicker and C_Timer and C_Timer.NewTicker then
+        zoneRecentTicker = C_Timer.NewTicker(60, function() UI.Refresh() end)
+    elseif not zoneShown and zoneRecentTicker then
+        zoneRecentTicker:Cancel()
+        zoneRecentTicker = nil
+    end
     for id, btn in pairs(f._tabs) do
         btn:SetActive(id == activeTab)
     end
@@ -1255,8 +1390,17 @@ local function onBreakerAllOnClick()
     Core.SetAllBreakers(true)
 end
 
+local function onBreakerDefaultsClick()
+    Core.ResetBreakersToDefaults()
+    print("|cffeab308[Census & Excise]|r Breaker Panel reset to factory defaults.")
+end
+
 local function onBreakerMinimalClick()
     Core.SetBreakers(CE.BREAKER_MINIMAL)
+end
+
+local function onBreakerResetPosClick()
+    Core.ResetPositions()
 end
 
 local function onBreakerCloseClick()
@@ -1266,7 +1410,7 @@ end
 local function buildBreakerPanel()
     if breakerPanel then return breakerPanel end
     local p = CreateFrame("Frame", "CensusAndExciseBreakerPanel", UIParent, "BackdropTemplate")
-    p:SetSize(440, 390)
+    p:SetSize(460, 448)
     p:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
     p:SetFrameStrata("DIALOG")
     p:SetToplevel(true)
@@ -1302,17 +1446,24 @@ local function buildBreakerPanel()
     local closeBtn = makeButton(hdr, "×", 22, 20, onBreakerCloseClick)
     closeBtn:SetPoint("TOPRIGHT", -7, -6)
 
-    local minBtn = makeButton(hdr, "MINIMAL", 62, 20, onBreakerMinimalClick)
+    local minBtn = makeButton(hdr, "MINIMAL", 56, 20, onBreakerMinimalClick)
     minBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
     minBtn._tipTitle = "MINIMAL"
-    minBtn._tipBody = "Silent passive world cataloging only: turns OFF unit tooltip footnotes and the Battleground Clipboard (no score requests). Keeps world scanning, level growth, guild charters and the minimap icon ON."
+    minBtn._tipBody = "Silent passive world cataloging only: turns OFF unit tooltip footnotes, login banner, and the Battleground Clipboard. Keeps world scanning, level growth, guild charters and the minimap icon ON."
     minBtn:SetScript("OnEnter", onTipBtnEnter)
     minBtn:SetScript("OnLeave", onTipBtnLeave)
 
-    local allBtn = makeButton(hdr, "ALL ON", 52, 20, onBreakerAllOnClick)
-    allBtn:SetPoint("RIGHT", minBtn, "LEFT", -4, 0)
+    local defBtn = makeButton(hdr, "DEFAULTS", 60, 20, onBreakerDefaultsClick)
+    defBtn:SetPoint("RIGHT", minBtn, "LEFT", -4, 0)
+    defBtn._tipTitle = "DEFAULTS"
+    defBtn._tipBody = "Resets every breaker to its factory default (all standard features ON; Shift-Only Tooltips and Login Chat Banner OFF)."
+    defBtn:SetScript("OnEnter", onTipBtnEnter)
+    defBtn:SetScript("OnLeave", onTipBtnLeave)
+
+    local allBtn = makeButton(hdr, "ALL ON", 48, 20, onBreakerAllOnClick)
+    allBtn:SetPoint("RIGHT", defBtn, "LEFT", -4, 0)
     allBtn._tipTitle = "ALL ON"
-    allBtn._tipBody = "Flips every breaker ON and applies it immediately."
+    allBtn._tipBody = "Flips all features ON (keeps Shift-Only Tooltips OFF so footnotes remain visible without holding Shift)."
     allBtn:SetScript("OnEnter", onTipBtnEnter)
     allBtn:SetScript("OnLeave", onTipBtnLeave)
 
@@ -1406,9 +1557,16 @@ local function buildBreakerPanel()
     end
     content:SetHeight(math.max(1, y))
 
+    local resetPosBtn = makeButton(p, "RESET POS", 68, 18, onBreakerResetPosClick)
+    resetPosBtn:SetPoint("BOTTOMRIGHT", -10, 7)
+    resetPosBtn._tipTitle = "Reset Positions"
+    resetPosBtn._tipBody = "Resets the Imperial Registry window and CEN minimap button back to their default positions (/census reset)."
+    resetPosBtn:SetScript("OnEnter", onTipBtnEnter)
+    resetPosBtn:SetScript("OnLeave", onTipBtnLeave)
+
     local foot = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     foot:SetPoint("BOTTOMLEFT", 12, 11)
-    foot:SetPoint("BOTTOMRIGHT", -12, 11)
+    foot:SetPoint("RIGHT", resetPosBtn, "LEFT", -8, 0)
     foot:SetJustifyH("LEFT")
     foot:SetWordWrap(false)
     foot:SetFont(STANDARD_TEXT_FONT, 9, "")
@@ -1457,11 +1615,70 @@ function UI.ToggleBreakers()
 end
 
 -- =========================================================================
+-- NATIVE BLIZZARD OPTIONS -> ADDONS PANEL (Esc -> Options -> AddOns)
+-- =========================================================================
+local optionsRegistered = false
+local function registerBlizzardOptions()
+    if optionsRegistered then return end
+    optionsRegistered = true
+    local panel = CreateFrame("Frame", "CensusAndExciseOptionsPanel")
+    panel.name = "Census and Excise"
+
+    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("Census and Excise  |cff64748bv" .. tostring(CE.VERSION) .. "|r")
+
+    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    desc:SetWidth(540)
+    desc:SetJustifyH("LEFT")
+    desc:SetText("Passive organic realm demographics observatory for World of Warcraft: Forever. Zero /who spam, zero CLEU, zero external libraries.")
+
+    local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    openBtn:SetSize(180, 26)
+    openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -18)
+    openBtn:SetText("Open Imperial Registry")
+    openBtn:SetScript("OnClick", function()
+        if UI.Toggle then UI.Toggle() end
+    end)
+
+    local brkBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    brkBtn:SetSize(170, 26)
+    brkBtn:SetPoint("LEFT", openBtn, "RIGHT", 10, 0)
+    brkBtn:SetText("Open Breaker Panel")
+    brkBtn:SetScript("OnClick", function()
+        if UI.OpenBreakers then UI.OpenBreakers() end
+    end)
+
+    local rstBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    rstBtn:SetSize(170, 26)
+    rstBtn:SetPoint("LEFT", brkBtn, "RIGHT", 10, 0)
+    rstBtn:SetText("Reset Window Positions")
+    rstBtn:SetScript("OnClick", function()
+        if Core.ResetPositions then Core.ResetPositions() end
+    end)
+
+    local cmds = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cmds:SetPoint("TOPLEFT", openBtn, "BOTTOMLEFT", 0, -18)
+    cmds:SetWidth(540)
+    cmds:SetJustifyH("LEFT")
+    cmds:SetText("|cffeab308Slash Commands:|r  /census (window)  ·  /census breakers (settings)  ·  /census stats  ·  /census reset  ·  /census help")
+
+    if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+        local ok, cat = pcall(Settings.RegisterCanvasLayoutCategory, panel, panel.name)
+        if ok and cat then pcall(Settings.RegisterAddOnCategory, cat) end
+    elseif InterfaceOptions_AddCategory then
+        pcall(InterfaceOptions_AddCategory, panel)
+    end
+end
+
+-- =========================================================================
 -- EVENT SUBSCRIPTIONS
 -- =========================================================================
 CE.Subscribe(function(event)
     if event == "DB_READY" then
         ensureMinimapButton()
+        registerBlizzardOptions()
     elseif event == "BREAKERS_CHANGED" then
         ensureMinimapButton()                 -- Minimap Icon breaker: show/hide CEN now
         if mainFrame and mainFrame:IsShown() then
@@ -1477,7 +1694,7 @@ CE.Subscribe(function(event)
             mainFrame:ClearAllPoints()
             mainFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
         end
-    elseif event == "CITIZENS_UPDATED" or event == "SETTINGS_CHANGED" then
+    elseif event == "CITIZENS_UPDATED" or event == "SETTINGS_CHANGED" or event == "ZONE_CHANGED" then
         if mainFrame and mainFrame:IsShown() then
             UI.Refresh()
         end

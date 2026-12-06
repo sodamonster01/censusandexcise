@@ -1,7 +1,7 @@
 local ADDON_NAME, CE = ...
 
 CE.ADDON_NAME = ADDON_NAME
-CE.VERSION = "0.3.0"
+CE.VERSION = "0.4.0"
 CE.Core = {}
 local Core = CE.Core
 
@@ -83,9 +83,19 @@ CE.BREAKERS = {
         off = "Hides the CEN minimap button immediately. The dashboard stays reachable with /census.",
     },
     {
-        key = "showTooltips", group = "DISPLAY", name = "Unit Tooltip Footnotes", cmd = "/census tips",
+        key = "showTooltips", group = "DISPLAY", name = "Unit Tooltip Footnotes", cmd = "/census tips", default = true,
         desc = "Adds a 'Census & Excise: Seen Nx' line to player unit tooltips (encounter count, observed level growth, first zone met). Out of combat only.",
         off = "No footnote is added to any tooltip. Same switch as the TIPS: ON/OFF header button.",
+    },
+    {
+        key = "shiftOnlyTooltips", group = "DISPLAY", name = "Shift-Only Tooltips", cmd = "/census shifttips", default = false,
+        desc = "When ON, Census keeps player tooltips completely vanilla unless you are holding Shift (requires Unit Tooltip Footnotes ON).",
+        off = "Tooltip footnotes show normally on every player mouseover whenever Unit Tooltip Footnotes is ON.",
+    },
+    {
+        key = "loginBanner", group = "DISPLAY", name = "Login Chat Banner", cmd = "/census banner", default = false,
+        desc = "Prints a startup summary line (version and citizen count) in chat when logging in or reloading.",
+        off = "Silent login with zero chat messages on login or /reload (default).",
     },
     {
         key = "trackWorld", group = "DATA", name = "Passive World Scanning", cmd = "/census scan",
@@ -116,6 +126,8 @@ for _, b in ipairs(CE.BREAKERS) do CE.BREAKER_BY_KEY[b.key] = b end
 CE.BREAKER_MINIMAL = {
     showMinimap = true,
     showTooltips = false,
+    shiftOnlyTooltips = false,
+    loginBanner = false,
     trackWorld = true,
     trackBattlegrounds = false,
     trackGrowth = true,
@@ -129,10 +141,15 @@ function Core.IsSecret(v)
     return issecretvalue and issecretvalue(v)
 end
 
--- nil-safe: anything other than an explicit false counts as ON
+-- Respects each breaker's declared factory default when unset
 function Core.IsBreakerOn(key)
     local s = CE.settings
-    return (not s) or (s[key] ~= false)
+    local v = s and s[key]
+    if v == nil then
+        local b = CE.BREAKER_BY_KEY[key]
+        return (not b) or (b.default ~= false)
+    end
+    return v == true
 end
 local breakerOn = Core.IsBreakerOn
 
@@ -147,11 +164,15 @@ function Core.SafeCall(fn, ...)
     return a, b, c, d
 end
 
-function Core.GetCurrentZone()
+function Core.GetKnownCurrentZone()
     local z = Core.SafeCall(GetRealZoneText)
     if type(z) == "string" and z ~= "" then return z end
     z = Core.SafeCall(GetZoneText)
-    return (type(z) == "string" and z ~= "") and z or "Azeroth"
+    if type(z) == "string" and z ~= "" then return z end
+end
+
+function Core.GetCurrentZone()
+    return Core.GetKnownCurrentZone() or "Azeroth"
 end
 
 function Core.NormRaceFile(raceFile, raceLoc)
@@ -192,6 +213,50 @@ end
 -- =========================================================================
 local MAX_CITIZENS = 5000
 local SEEN_COOLDOWN_SEC = 900 -- 15 min per-citizen in same zone before bumping seenCount
+local ZONE_RECENT_SEC = 86400
+local MAX_RECENT_ZONES = 32
+
+local function validRecentTimestamp(value, now)
+    local ts = type(value) == "number" and value or nil
+    return ts and ts > 0 and ts <= now and ts >= now - ZONE_RECENT_SEC and ts < math.huge
+end
+
+local function recordZoneSighting(rec, zone, now)
+    if not validRecentTimestamp(now, now) then return false end
+    local times = type(rec.zoneLastSeen) == "table" and rec.zoneLastSeen or {}
+    rec.zoneLastSeen = times
+    local wasRecent = zone and (validRecentTimestamp(times[zone], now)
+        or (rec.lastZone == zone and rec.lastZone ~= "Azeroth" and validRecentTimestamp(rec.lastSeen, now)))
+
+    -- Preserve the one historical zone whose timestamp is actually known before lastZone changes.
+    if type(rec.lastZone) == "string" and rec.lastZone ~= "" and rec.lastZone ~= "Azeroth"
+        and validRecentTimestamp(rec.lastSeen, now)
+        and (not validRecentTimestamp(times[rec.lastZone], now) or times[rec.lastZone] < rec.lastSeen) then
+        times[rec.lastZone] = rec.lastSeen
+    end
+    if zone then times[zone] = now end
+
+    local count = 0
+    for z, ts in pairs(times) do
+        if type(z) ~= "string" or z == "" or not validRecentTimestamp(ts, now) then
+            times[z] = nil
+        else
+            count = count + 1
+        end
+    end
+    while count > MAX_RECENT_ZONES do
+        local oldest, oldestTime
+        for z, ts in pairs(times) do
+            if z ~= zone and (not oldestTime or ts < oldestTime or (ts == oldestTime and z < oldest)) then
+                oldest, oldestTime = z, ts
+            end
+        end
+        if not oldest then break end
+        times[oldest] = nil
+        count = count - 1
+    end
+    return zone ~= nil and not wasRecent
+end
 
 function Core.InitDB()
     if type(CensusAndExciseDB) ~= "table" then CensusAndExciseDB = {} end
@@ -200,9 +265,9 @@ function Core.InitDB()
 
     if type(db.settings) ~= "table" then db.settings = {} end
     local s = db.settings
-    -- Breaker defaults (showMinimap, showTooltips, trackWorld, trackBattlegrounds, trackGrowth, trackGuilds): all ON
+    -- Breaker defaults (standard features ON; shiftOnlyTooltips & loginBanner default OFF)
     for _, b in ipairs(CE.BREAKERS) do
-        if type(s[b.key]) ~= "boolean" then s[b.key] = true end
+        if type(s[b.key]) ~= "boolean" then s[b.key] = (b.default ~= false) end
     end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 202 end -- right underneath CHR (173), VIG (144), AM (115)
     if type(s.windowPos) ~= "table" then s.windowPos = { point = "CENTER", x = 0, y = 20 } end
@@ -293,7 +358,8 @@ function Core.InspectUnit(unit)
         if type(guildName) ~= "string" then guildName = nil end
     end
 
-    local zone = Core.GetCurrentZone()
+    local knownZone = Core.GetKnownCurrentZone()
+    local zone = knownZone or "Azeroth"
     local now = time()
     local key = name:lower()
     local citizens = CE.db.citizens
@@ -318,6 +384,7 @@ function Core.InspectUnit(unit)
             lastSeen = now,
             seenCount = 1,
         }
+        recordZoneSighting(rec, knownZone, now)
         citizens[key] = rec
         CE.db.meta.totalEncounters = (CE.db.meta.totalEncounters or 0) + 1
         CE.sessionNew = (CE.sessionNew or 0) + 1
@@ -332,7 +399,10 @@ function Core.InspectUnit(unit)
             rec.raceLoc = Core.GetRaceLabel(raceFile, raceLoc)
             changed = true
         end
-        if fac == "Alliance" or fac == "Horde" then rec.faction = fac end
+        if (fac == "Alliance" or fac == "Horde") and rec.faction ~= fac then
+            rec.faction = fac
+            changed = true
+        end
         if sexCode and not rec.sex then rec.sex = sexCode end
         if guildName ~= nil and rec.guild ~= guildName then
             rec.guild = guildName
@@ -357,6 +427,7 @@ function Core.InspectUnit(unit)
             end
         end
 
+        if recordZoneSighting(rec, knownZone, now) then changed = true end
         local zoneChanged = (rec.lastZone ~= zone)
         local cooledDown = (now - (rec.lastSeen or 0)) >= SEEN_COOLDOWN_SEC
         if zoneChanged or cooledDown then
@@ -396,7 +467,8 @@ function Core.RecordBattlegroundRoster()
 
     local myFull = Core.SafeCall(GetUnitName, "player", true) or Core.SafeCall(UnitName, "player") or ""
     myFull = myFull:gsub("%s*%-%s*[^%s]+$", ""):lower()
-    local zone = Core.GetCurrentZone()
+    local knownZone = Core.GetKnownCurrentZone()
+    local zone = knownZone or "Azeroth"
     local now = time()
     local anyChanged = false
     local myRealm = Core.SafeCall(GetRealmName)
@@ -449,7 +521,7 @@ function Core.RecordBattlegroundRoster()
                     end
                     local rec = CE.db.citizens[key]
                     if not rec then
-                        CE.db.citizens[key] = {
+                        local newRec = {
                             name = displayName,
                             classFile = cf,
                             classLoc = classLoc or CE.CLASS_META[cf].label,
@@ -467,6 +539,8 @@ function Core.RecordBattlegroundRoster()
                             lastSeen = now,
                             seenCount = 1,
                         }
+                        recordZoneSighting(newRec, knownZone, now)
+                        CE.db.citizens[key] = newRec
                         CE.db.meta.totalEncounters = (CE.db.meta.totalEncounters or 0) + 1
                         CE.sessionNew = (CE.sessionNew or 0) + 1
                         anyChanged = true
@@ -478,7 +552,11 @@ function Core.RecordBattlegroundRoster()
                             rec.raceLoc = Core.GetRaceLabel(raceFile, raceName)
                             anyChanged = true
                         end
-                        if fac == "Alliance" or fac == "Horde" then rec.faction = fac end
+                        if (fac == "Alliance" or fac == "Horde") and rec.faction ~= fac then
+                            rec.faction = fac
+                            anyChanged = true
+                        end
+                        if recordZoneSighting(rec, knownZone, now) then anyChanged = true end
                         local zoneChanged = (rec.lastZone ~= zone)
                         local cooledDown = (now - (rec.lastSeen or 0)) >= SEEN_COOLDOWN_SEC
                         if zoneChanged or cooledDown then
@@ -506,6 +584,103 @@ end
 -- =========================================================================
 -- ANALYTICS & AGGREGATORS (Pull-Only on Dashboard Open / Filter Change)
 -- =========================================================================
+function Core.GetRecentZonePopulation(zone, now)
+    if type(zone) ~= "string" or zone == "" or type(now) ~= "number"
+        or not validRecentTimestamp(now, now) then return nil end
+    local out = { total = 0, alliance = 0, horde = 0, unknown = 0, missingTime = 0 }
+    if not CE.db or type(CE.db.citizens) ~= "table" then return out end
+    for _, rec in pairs(CE.db.citizens) do
+        if type(rec) == "table" then
+            local ts = type(rec.zoneLastSeen) == "table" and rec.zoneLastSeen[zone] or nil
+            local observed = validRecentTimestamp(ts, now)
+                or (zone ~= "Azeroth" and rec.lastZone == zone and validRecentTimestamp(rec.lastSeen, now))
+            if observed then
+                out.total = out.total + 1
+                if rec.faction == "Alliance" then out.alliance = out.alliance + 1
+                elseif rec.faction == "Horde" then out.horde = out.horde + 1
+                else out.unknown = out.unknown + 1 end
+            elseif type(rec.zones) == "table" and rec.zones[zone] ~= nil
+                and (type(ts) ~= "number" or ts <= 0 or ts > now or ts ~= ts)
+                and not (zone ~= "Azeroth" and rec.lastZone == zone
+                    and type(rec.lastSeen) == "number" and rec.lastSeen > 0 and rec.lastSeen <= now) then
+                out.missingTime = out.missingTime + 1
+            end
+        end
+    end
+    return out
+end
+
+local function matchesDemographicFilters(rec, factionFilter, zoneFilter)
+    return ((not factionFilter or factionFilter == "ALL") or rec.faction == factionFilter)
+        and ((not zoneFilter or zoneFilter == "ALL") or rec.lastZone == zoneFilter
+            or (type(rec.zones) == "table" and rec.zones[zoneFilter] ~= nil))
+end
+
+function Core.CompareRecentCitizens(factionFilter, zoneFilter)
+    local result = {
+        recent = { total = 0, classified = 0 },
+        earlier = { total = 0, classified = 0 },
+        unordered = 0,
+        cutoffTied = false,
+        highlights = {},
+    }
+    if not CE.db or type(CE.db.citizens) ~= "table" then return result end
+
+    local ordered = {}
+    for key, rec in pairs(CE.db.citizens) do
+        local timestamp = type(rec) == "table" and tonumber(rec.lastSeen) or nil
+        if type(key) == "string" and key ~= "" and timestamp and timestamp > 0 and timestamp < math.huge then
+            table.insert(ordered, { key = key, rec = rec, timestamp = timestamp })
+        else
+            result.unordered = result.unordered + 1
+        end
+    end
+    table.sort(ordered, function(a, b)
+        if a.timestamp ~= b.timestamp then return a.timestamp > b.timestamp end
+        return a.key < b.key
+    end)
+    result.cutoffTied = #ordered > 500 and ordered[500].timestamp == ordered[501].timestamp
+
+    local combos = {}
+    for i, entry in ipairs(ordered) do
+        local rec = entry.rec
+        if matchesDemographicFilters(rec, factionFilter, zoneFilter) then
+            local recent = i <= 500
+            local cohort = recent and result.recent or result.earlier
+            cohort.total = cohort.total + 1
+            local class = type(rec.classFile) == "string" and CE.CLASS_META[rec.classFile] or nil
+            local race = Core.NormRaceFile(rec.raceFile, rec.raceLoc)
+            local raceLower = race:lower()
+            local label = Core.GetRaceLabel(race, race)
+            if class and raceLower ~= "other" and raceLower ~= "unknown"
+                and raceLower ~= "unknown entity" and race:match("%a")
+                and type(label) == "string" and label ~= "" and label:lower() ~= "unknown" then
+                cohort.classified = cohort.classified + 1
+                local comboKey = raceLower .. "\001" .. rec.classFile
+                local combo = combos[comboKey]
+                if not combo then
+                    combo = { label = label .. " " .. class.label, recent = 0, earlier = 0, key = comboKey }
+                    combos[comboKey] = combo
+                end
+                if recent then combo.recent = combo.recent + 1 else combo.earlier = combo.earlier + 1 end
+            end
+        end
+    end
+    if result.recent.classified > 0 and result.earlier.classified > 0 then
+        for _, combo in pairs(combos) do
+            combo.recentPct = 100 * combo.recent / result.recent.classified
+            combo.earlierPct = 100 * combo.earlier / result.earlier.classified
+            combo.points = combo.recentPct - combo.earlierPct
+            table.insert(result.highlights, combo)
+        end
+        table.sort(result.highlights, function(a, b)
+            if math.abs(a.points) ~= math.abs(b.points) then return math.abs(a.points) > math.abs(b.points) end
+            return a.key < b.key
+        end)
+    end
+    return result
+end
+
 function Core.ComputeDemographics(factionFilter, zoneFilter)
     local out = {
         total = 0,
@@ -548,11 +723,7 @@ function Core.ComputeDemographics(factionFilter, zoneFilter)
 
     for _, rec in pairs(CE.db.citizens) do
         if type(rec) == "table" then
-            local passFac = (not factionFilter or factionFilter == "ALL") or (rec.faction == factionFilter)
-            local passZone = (not zoneFilter or zoneFilter == "ALL")
-                or (rec.lastZone == zoneFilter)
-                or (type(rec.zones) == "table" and rec.zones[zoneFilter] ~= nil)
-            if passFac and passZone then
+            if matchesDemographicFilters(rec, factionFilter, zoneFilter) then
                 out.total = out.total + 1
                 if rec.faction == "Alliance" then out.alliance = out.alliance + 1
                 elseif rec.faction == "Horde" then out.horde = out.horde + 1 end
@@ -828,6 +999,7 @@ end
 -- =========================================================================
 local function attachTooltipLine(tooltip)
     if not tooltip or not CE.db or not CE.settings or not CE.settings.showTooltips then return end
+    if breakerOn("shiftOnlyTooltips") and not (IsShiftKeyDown and IsShiftKeyDown()) then return end
     if InCombatLockdown and InCombatLockdown() then return end
     local _, unit = Core.SafeCall(tooltip.GetUnit, tooltip)
     if not unit or not Core.SafeCall(UnitIsPlayer, unit) then return end
@@ -883,6 +1055,9 @@ reg("PLAYER_TARGET_CHANGED")
 reg("UNIT_TARGET")
 reg("GROUP_ROSTER_UPDATE")
 reg("UPDATE_BATTLEFIELD_SCORE")
+reg("MODIFIER_STATE_CHANGED")
+reg("ZONE_CHANGED_NEW_AREA")
+reg("ZONE_CHANGED")
 
 local function sweepVisiblePlayers()
     if not CE.db or not breakerOn("trackWorld") then return end -- BREAKER: Passive World Scanning
@@ -979,8 +1154,30 @@ end
 
 function Core.SetAllBreakers(on)
     local map = {}
-    for _, b in ipairs(CE.BREAKERS) do map[b.key] = on and true or false end
+    for _, b in ipairs(CE.BREAKERS) do
+        if on and b.key == "shiftOnlyTooltips" then
+            map[b.key] = false -- keep Shift-Only OFF on ALL ON so tooltips remain visible
+        else
+            map[b.key] = on and true or false
+        end
+    end
     Core.SetBreakers(map)
+end
+
+function Core.ResetBreakersToDefaults()
+    local map = {}
+    for _, b in ipairs(CE.BREAKERS) do
+        map[b.key] = (b.default ~= false)
+    end
+    Core.SetBreakers(map)
+end
+
+function Core.ResetPositions()
+    if not CE.settings then return end
+    CE.settings.windowPos = { point = "CENTER", x = 0, y = 20 }
+    CE.settings.minimapAngle = 202
+    CE.Notify("POSITIONS_RESET")
+    print("|cffeab308[Census & Excise]|r Window & Minimap positions reset.")
 end
 
 function Core.ToggleBreaker(key)
@@ -992,9 +1189,11 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         Core.InitDB()
         ensureTooltipHook()
         CE.Notify("DB_READY")
-        local n = 0
-        for _ in pairs(CE.db.citizens) do n = n + 1 end
-        print("|cffeab308[Census & Excise]|r v" .. CE.VERSION .. " loaded (" .. n .. " citizens recorded). Click |cffeab308CEN|r on minimap or /census.")
+        if breakerOn("loginBanner") then
+            local n = 0
+            for _ in pairs(CE.db.citizens) do n = n + 1 end
+            print("|cffeab308[Census & Excise]|r v" .. CE.VERSION .. " loaded (" .. n .. " citizens recorded). Click |cffeab308CEN|r on minimap or /census.")
+        end
         if C_Timer and C_Timer.NewTicker then
             C_Timer.NewTicker(4.0, sweepVisiblePlayers)
         end
@@ -1002,6 +1201,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         sweepVisiblePlayers()
         updateBGScoreTicker() -- pcall(RequestBattlefieldScoreData) now + 45s re-requests while in a BG; stops on exit
         Core.RecordBattlegroundRoster()
+        CE.Notify("ZONE_CHANGED")
     elseif event == "UPDATE_BATTLEFIELD_SCORE" then
         Core.RecordBattlegroundRoster()
     elseif event == "NAME_PLATE_UNIT_ADDED" and arg1 then
@@ -1016,6 +1216,25 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         Core.InspectUnit(arg1 .. "target")
     elseif event == "GROUP_ROSTER_UPDATE" then
         sweepVisiblePlayers()
+    elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" then
+        CE.Notify("ZONE_CHANGED")
+    elseif event == "MODIFIER_STATE_CHANGED" then
+        if arg1 ~= "LSHIFT" and arg1 ~= "RSHIFT" then return end
+        if not CE.settings or not CE.settings.showTooltips or not breakerOn("shiftOnlyTooltips") then return end
+        if InCombatLockdown and InCombatLockdown() then return end
+        if not GameTooltip or not GameTooltip:IsShown() then return end
+        if GameTooltip.IsForbidden and GameTooltip:IsForbidden() then return end
+        local now = GetTime and GetTime() or 0
+        if GameTooltip._amShiftRefreshT == now then return end
+        local _, u = Core.SafeCall(GameTooltip.GetUnit, GameTooltip)
+        if type(u) == "string" and u ~= "" and ((not UnitExists) or Core.SafeCall(UnitExists, u)) then
+            GameTooltip._amShiftRefreshT = now
+            if GameTooltip.SetUnit then
+                pcall(GameTooltip.SetUnit, GameTooltip, u)
+            elseif GameTooltip.RefreshData then
+                pcall(GameTooltip.RefreshData, GameTooltip)
+            end
+        end
     end
 end)
 
@@ -1027,6 +1246,8 @@ SLASH_CENSUSANDEXCISE2 = "/excise"
 SLASH_CENSUSANDEXCISE3 = "/ce"
 local SLASH_BREAKERS = {
     tips = "showTooltips", tooltips = "showTooltips",
+    shifttips = "shiftOnlyTooltips",
+    banner = "loginBanner",
     minimap = "showMinimap",
     scan = "trackWorld",
     bgscan = "trackBattlegrounds", bg = "trackBattlegrounds",
@@ -1066,12 +1287,7 @@ SlashCmdList["CENSUSANDEXCISE"] = function(msg)
         print(string.format("|cffeab308[Census & Excise]|r %d citizens recorded (%d Ally · %d Horde) · Avg L%.1f (Med L%.0f) · Top Class: %s · Top Race: %s",
             dm.total, dm.alliance, dm.horde, dm.avgLevel, dm.medianLevel, tc, tr))
     elseif cmd == "reset" then
-        if CE.settings then
-            CE.settings.windowPos = { point = "CENTER", x = 0, y = 20 }
-            CE.settings.minimapAngle = 202
-            CE.Notify("POSITIONS_RESET")
-            print("|cffeab308[Census & Excise]|r Window & Minimap positions reset.")
-        end
+        Core.ResetPositions()
     else
         print("|cffeab308[Census & Excise]|r v" .. CE.VERSION .. " — Imperial Field Registry (Organic Sightings Only):")
         print("  /census — toggle Census & Excise dashboard")
