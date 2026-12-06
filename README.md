@@ -22,12 +22,13 @@ Unlike old-school census addons that hammer `/who`, **Census and Excise** quietl
 - **Zone Demographics (`ZONES` tab):** Unique citizens per zone with Alliance vs. Horde proportion bars, average level, top class, and largest local guild.
 - **Passive Battleground Clipboard (`UPDATE_BATTLEFIELD_SCORE`):** Automatically requests and catalogs Horde & Alliance players encountered inside live Battlegrounds (faction, class, custom Forever races, cross-realm safe) without polluting level bell curves.
 - **Unit Tooltip Footnotes (Optional `TIPS: ON`):** Out-of-combat safe 1-line note showing how many times you've met a player and whether they've leveled up since you first crossed paths.
+- **Unlimited Packed & Indexed Storage (Schema v2):** Zero citizen cap — compacts each citizen into a single dictionary-interned string (~80–90 B/player, ~8× smaller on disk and 25× fewer Lua table nodes on `/reload`) paired with a materialized incremental index for instant O(1) Demographics, Guild Charters, Zone Breakdown, `ZONE 24H`, and unit tooltip lookups. Migrates existing databases automatically with zero data loss.
 - **Circular Minimap Button (`CEN`):** Sits cleanly on the minimap ring alongside **Azeroth Meteorology (`AM`)**, **Vigilance (`VIG`)**, and **Chronometry (`CHR`)**.
 
 ## Slash Commands
 - `/census` (or `/excise`, `/ce`) — Toggle the Imperial Field Registry
 - `/census charts | guilds | citizens | zones` — Open a specific tab
-- `/census stats` — Print a quick demographic summary in chat
+- `/census stats | reindex` — Print a quick demographic summary or rebuild the materialized index
 - `/census tips | minimap | reset` — Toggle unit tooltip notes, minimap icon, or reset positions
 
 ## Quick Start

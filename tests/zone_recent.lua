@@ -50,7 +50,8 @@ assert(CE.Core.GetRecentZonePopulation("Town", now).total == 0)
 -- Unknown zone names must not fabricate a timestamp under the fallback name.
 zone = nil
 CE.Core.InspectUnit("Newcomer")
-assert(db.newcomer.lastZone == "Azeroth" and db.newcomer.zoneLastSeen.Azeroth == nil)
+local newcomer = CE.Core.GetCitizen("newcomer")
+assert(newcomer and newcomer.lastZone == "Azeroth" and (not newcomer.zoneLastSeen or newcomer.zoneLastSeen.Azeroth == nil))
 assert(CE.Core.GetRecentZonePopulation("Azeroth", now).total == 0)
 
 -- Recent per-zone storage is bounded and prunes old entries as sightings occur.
@@ -73,11 +74,13 @@ C_PvP = { GetScoreInfo = function()
 end }
 zone = "Battleground"
 CE.Core.RecordBattlegroundRoster()
-assert(db.opponent.zoneLastSeen.Battleground == now)
+local opp = CE.Core.GetCitizen("opponent")
+assert(opp and opp.zoneLastSeen.Battleground == now)
 assert(CE.Core.GetRecentZonePopulation("Battleground", now).horde == 1)
 zone = "Second BG"
 now = now + 1
 CE.Core.RecordBattlegroundRoster()
-assert(db.opponent.zoneLastSeen.Battleground == now - 1)
-assert(db.opponent.zoneLastSeen["Second BG"] == now)
+opp = CE.Core.GetCitizen("opponent")
+assert(opp.zoneLastSeen.Battleground == now - 1)
+assert(opp.zoneLastSeen["Second BG"] == now)
 print("zone recent tests passed")

@@ -306,11 +306,16 @@ local function onGuildRowEnter(self)
     if g.topZones and #g.topZones > 0 then
         GameTooltip:AddDoubleLine("Common Zones:", table.concat(g.topZones, ", "), 0.75, 0.82, 0.90, 0.85, 0.90, 0.95)
     end
-    if g.roster and #g.roster > 0 then
+    local roster = g.roster
+    if (not roster) and g.sampleKeys and Core.GetGuildSampleRoster then
+        roster = Core.GetGuildSampleRoster(g.sampleKeys)
+        g.roster = roster
+    end
+    if roster and #roster > 0 then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine("Recorded Members:", 0.94, 0.76, 0.24)
-        for i = 1, math.min(12, #g.roster) do
-            local m = g.roster[i]
+        for i = 1, math.min(12, #roster) do
+            local m = roster[i]
             local cm = CE.CLASS_META[m.classFile]
             local lvlS = (m.level and m.level > 0) and ("L" .. m.level) or "L?"
             GameTooltip:AddDoubleLine(
@@ -320,8 +325,9 @@ local function onGuildRowEnter(self)
                 cm and cm.r or 0.75, cm and cm.g or 0.82, cm and cm.b or 0.90
             )
         end
-        if #g.roster > 12 then
-            GameTooltip:AddLine("  ...and " .. (#g.roster - 12) .. " more", 0.58, 0.64, 0.72)
+        local totalMembers = math.max(g.members or 0, #roster)
+        if totalMembers > 12 then
+            GameTooltip:AddLine("  ...and " .. (totalMembers - 12) .. " more", 0.58, 0.64, 0.72)
         end
     end
     GameTooltip:Show()
@@ -1105,8 +1111,13 @@ local function refreshCitizensTab(p)
     for id, btn in pairs(p._sortBtns) do
         btn:SetActive(id == citizenSort)
     end
-    local list = Core.GetCitizensList(factionFilter, citizenSearch, citizenSort)
-    p._countLbl:SetText(string.format("%d shown", #list))
+    local list, totalMatched = Core.GetCitizensList(factionFilter, citizenSearch, citizenSort, 150)
+    totalMatched = totalMatched or #list
+    if totalMatched > #list then
+        p._countLbl:SetText(string.format("Top %d of %d", #list, totalMatched))
+    else
+        p._countLbl:SetText(string.format("%d shown", #list))
+    end
     for _, r in ipairs(p._rows) do r:Hide() end
     p._empty:SetShown(#list == 0)
 
